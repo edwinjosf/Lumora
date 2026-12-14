@@ -36,29 +36,23 @@ def build_dataset():
     points = pd.read_csv(PROXY_LABELS_PATH)
     print(f"Loaded {len(points)} labelled points across {points['scene_name'].nunique()} scenes")
 
-    rows_out = []
+    frames = []
     for scene_name, group in points.groupby("scene_name"):
         print(f"Extracting bands for {scene_name} ({len(group)} points)...")
         stack = load_preprocessed_stack(scene_name)
         evi = load_evi(scene_name)
 
-        for _, pt in group.iterrows():
-            r, c = int(pt["row"]), int(pt["col"])
-            band_values = stack[:, r, c]
-            row_dict = {
-                "scene_name": scene_name,
-                "row": r, "col": c,
-                "lat": pt["lat"], "lon": pt["lon"],
-                "proxy_class": pt["proxy_class"],
-                "ndvi": pt["ndvi"], "ndre": pt["ndre"], "ndwi": pt["ndwi"],
-                "evi": evi[r, c],
-            }
-            for band_name, val in zip(BAND_NAMES, band_values):
-                row_dict[band_name] = val
-            rows_out.append(row_dict)
+        r = group["row"].to_numpy(dtype=np.int64)
+        c = group["col"].to_numpy(dtype=np.int64)
+        out = group[["scene_name", "row", "col", "lat", "lon", "proxy_class",
+                     "ndvi", "ndre", "ndwi"]].copy()
+        out["evi"] = evi[r, c]
+        band_values = stack[:, r, c]  # shape: (bands, points)
+        for band_name, values in zip(BAND_NAMES, band_values):
+            out[band_name] = values
+        frames.append(out)
 
-    df = pd.DataFrame(rows_out)
-    return df
+    return pd.concat(frames, ignore_index=True)
 
 
 def assign_spatial_blocks(df):
