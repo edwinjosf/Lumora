@@ -208,3 +208,13 @@ instead of waiting on field access.
   existing model, and the training set is still the original 7 scenes.
   2 Aug 2026 has a brighter blue band than any other date (possibly haze)
   and the highest Stressed share (40%), so read it with some caution.
+- **Public demo prep (2026-12-14):** the dashboard now runs without the
+  project data: `demo_data.py` downloads a 54 MB pack (model + 14 scenes,
+  built by `scripts/build_demo_data.py`) from a GitHub release and checks
+  its checksum. A fresh clone with only `requirements.txt` installed gave
+  the same numbers on all 14 dates as the full local data. Dates show as
+  "30 Nov 2026", the date picker opens on 12 Dec 2025, uploads moved under
+  "Try your own scene" with a sample scene to download, and raw exports
+  (with the SCL band) can be uploaded too. README rewritten for visitors
+  (Sentinel-2 is multispectral; flood monitoring and EnMAP noted as out of
+  scope).
