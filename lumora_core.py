@@ -3,6 +3,8 @@
 The scripts and app.py import from here so the band order, the index formulas
 and the class codes and colours are defined in one place.
 """
+import csv
+import os
 import warnings
 
 import numpy as np
@@ -26,6 +28,19 @@ CLASS_TO_INT = {"bare_soil": 0, "healthy": 1, "stressed": 2}
 INT_TO_CLASS = {v: k for k, v in CLASS_TO_INT.items()}
 CLASS_LABELS = {"bare_soil": "Bare soil", "healthy": "Healthy", "stressed": "Stressed"}
 NODATA_CLASS = 255
+
+SCENES_CSV = "data/candidate_scenes.csv"
+PREPROCESSED_DIR = "data/processed/preprocessed"
+
+
+def keeper_scenes(csv_path=SCENES_CSV, preprocessed_dir=PREPROCESSED_DIR):
+    """Scenes marked 'keep' in the scene list that have a preprocessed file,
+    oldest first. This grows as new scenes are added; the scenes the model was
+    trained on are fixed separately (build_proxy_labels.KEEPER_SCENES)."""
+    with open(csv_path, newline="") as f:
+        names = [r["scene_name"] for r in csv.DictReader(f) if r["decision"] == "keep"]
+    return sorted(n for n in names if os.path.exists(os.path.join(preprocessed_dir, f"{n}.tif")))
+
 
 # Dashboard map colours (the original scheme): healthy green, stressed orange,
 # bare soil brown.

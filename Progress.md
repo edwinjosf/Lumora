@@ -196,3 +196,15 @@ instead of waiting on field access.
   water / negative-NDVI bare-soil drop from Week 5 was a manual step).
 - Checked: re-running preprocessing, labelling, dataset building and
   classification reproduces every existing output file exactly.
+- **7 more keeper scenes (2026-12-14):** 4, 11 and 14 Jan, 3 Jun, 2 Aug,
+  5 Nov and 30 Nov 2026, now in the dashboard's date list (14 dates in
+  all). Two are new since the August check; the other five had been
+  skipped because the shortlist went by cloud cover over the whole
+  Sentinel-2 tile (about 110 km across) rather than the 6 km study area
+  (e.g. 11 Jan 2026: tile 61% cloudy, study area 5.7%).
+  `list_candidate_scenes.py --max-aoi-cloud` now filters by cloud over the
+  study area. June and August 2026 are the first usable dry-season scenes.
+  The model was **not** retrained: these scenes are classified by the
+  existing model, and the training set is still the original 7 scenes.
+  2 Aug 2026 has a brighter blue band than any other date (possibly haze)
+  and the highest Stressed share (40%), so read it with some caution.

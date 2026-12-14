@@ -5,6 +5,10 @@ import numpy as np
 import rasterio
 import pandas as pd
 
+# The 7 scenes the current model was trained on. Kept as a fixed list, in this
+# order, because the random sampling depends on it: re-running reproduces
+# the existing labels exactly. Scenes added to data/candidate_scenes.csv later
+# (from 2026-12-14) are not included until the model is retrained.
 KEEPER_SCENES = [
     "S2_20250109", "S2_20251212", "S2_20250524",
     "S2_20250315", "S2_20251205", "S2_20260404", "S2_20251120",

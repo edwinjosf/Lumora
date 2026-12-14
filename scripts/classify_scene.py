@@ -2,7 +2,7 @@
 
     python scripts/classify_scene.py                 # S2_20251212 (the dashboard default)
     python scripts/classify_scene.py S2_20250109     # one or more named scenes
-    python scripts/classify_scene.py --all           # every keeper scene
+    python scripts/classify_scene.py --all           # every scene marked 'keep' in data/candidate_scenes.csv
 """
 import argparse
 import os
@@ -14,13 +14,9 @@ import joblib
 import numpy as np
 import rasterio
 
-from lumora_core import INT_TO_CLASS, NODATA_CLASS, classify
+from lumora_core import INT_TO_CLASS, NODATA_CLASS, classify, keeper_scenes
 
 DEFAULT_SCENE = "S2_20251212"
-KEEPER_SCENES = [
-    "S2_20250109", "S2_20250315", "S2_20250524", "S2_20251120",
-    "S2_20251205", "S2_20251212", "S2_20260404",
-]
 MODEL_PATH = "models/rf_baseline.pkl"
 OUT_DIR = "data/processed/classified"
 
@@ -61,9 +57,9 @@ def classify_and_write(scene_name, model):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenes", nargs="*", help=f"scene names (default: {DEFAULT_SCENE})")
-    parser.add_argument("--all", action="store_true", help="classify every keeper scene")
+    parser.add_argument("--all", action="store_true", help="classify every scene marked 'keep'")
     args = parser.parse_args()
-    scenes = KEEPER_SCENES if args.all else (args.scenes or [DEFAULT_SCENE])
+    scenes = keeper_scenes() if args.all else (args.scenes or [DEFAULT_SCENE])
 
     os.makedirs(OUT_DIR, exist_ok=True)
     model = joblib.load(MODEL_PATH)

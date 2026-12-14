@@ -55,11 +55,15 @@ person's project ID stays local, never committed).
 The scripts run in this order:
 
 ```bash
-python scripts/list_candidate_scenes.py --new-only --max-cloud 10 --add   # list dates, add them as 'pending'
+python scripts/list_candidate_scenes.py --new-only --max-aoi-cloud 20 --add   # list dates, add them as 'pending'
 python scripts/batch_export.py       # download pending scenes straight into data/raw/
 python scripts/batch_preprocess.py   # cloud-mask, scale, compute indices; discard scenes >20% masked
 python scripts/classify_scene.py --all   # optional: write classified maps for every keeper scene
 ```
+
+New keeper scenes appear in the dashboard's date list automatically. They are
+not used for training until `KEEPER_SCENES` in `build_proxy_labels.py` is
+changed and the model is retrained.
 
 `batch_export.py` downloads each scene on the fixed 10 m grid used by every
 existing scene (UTM 37S, 603 x 599 pixels), so no Drive step is needed.

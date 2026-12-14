@@ -22,15 +22,16 @@ from streamlit_folium import st_folium
 
 from lumora_core import (BAND_NAMES, BAND_WAVELENGTHS_NM, CLASS_COLORS_HEX,
                          CLASS_COLORS_RGBA, CLASS_LABELS, INT_TO_CLASS,
-                         NODATA_CLASS, classify, ndvi)
+                         NODATA_CLASS, PREPROCESSED_DIR, classify,
+                         keeper_scenes, ndvi)
 
 st.set_page_config(page_title="Lumora - Crop Stress Dashboard", layout="wide")
 
-PREPROCESSED_DIR = "data/processed/preprocessed"
 MODEL_PATH = "models/rf_baseline.pkl"
 DEFAULT_SCENE = "S2_20251212"
-AVAILABLE_SCENES = ["S2_20250109", "S2_20250315", "S2_20250524", "S2_20251120",
-                    "S2_20251205", "S2_20251212", "S2_20260404"]
+# Every scene marked 'keep' in data/candidate_scenes.csv, so scenes added with
+# the download scripts appear here without code changes.
+AVAILABLE_SCENES = keeper_scenes()
 NO_SCENE = "(none)"
 CLASS_ORDER = ("healthy", "stressed", "bare_soil")  # legend and summary order
 SWIR_START = BAND_NAMES.index("B11")  # the spectrum line breaks between B8A (865 nm) and B11 (1610 nm)
@@ -87,7 +88,7 @@ def prepare_scene(src):
     }
 
 
-@st.cache_data(max_entries=len(AVAILABLE_SCENES), show_spinner=False)
+@st.cache_data(max_entries=8, show_spinner=False)  # each cached scene holds ~16 MB
 def load_keeper_scene(scene_name):
     path = os.path.join(PREPROCESSED_DIR, f"{scene_name}.tif")
     try:
