@@ -9,3 +9,5 @@ notes.md
 config.py
 models/
 notebooks/first_scene_check.qgz
+demo_data/
+dist/

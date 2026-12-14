@@ -1,11 +1,15 @@
 """
 Lumora Dashboard - classified map + summary stats + spectral signature
-+ file upload + date selector for keeper scenes
+for every keeper scene, plus classification of an uploaded scene.
 Run with: streamlit run app.py
+
+Uses the full project data (data/processed/, models/) when it is on this
+machine; otherwise downloads the demo data pack once (see demo_data.py).
 """
 import base64
 import io
 import os
+from datetime import datetime
 
 import folium
 import joblib
@@ -20,29 +24,57 @@ from rasterio.warp import transform as transform_coords
 from rasterio.warp import transform_bounds
 from streamlit_folium import st_folium
 
+from demo_data import DEMO_DIR, DEMO_SIZE_MB, DemoDataError, ensure_demo_data
 from lumora_core import (BAND_NAMES, BAND_WAVELENGTHS_NM, CLASS_COLORS_HEX,
                          CLASS_COLORS_RGBA, CLASS_LABELS, INT_TO_CLASS,
-                         NODATA_CLASS, PREPROCESSED_DIR, classify,
-                         keeper_scenes, ndvi)
+                         NODATA_CLASS, PREPROCESSED_DIR, SCENES_CSV, classify,
+                         keeper_scenes, mask_and_scale, ndvi)
 
 st.set_page_config(page_title="Lumora - Crop Stress Dashboard", layout="wide")
 
 MODEL_PATH = "models/rf_baseline.pkl"
 DEFAULT_SCENE = "S2_20251212"
-# Every scene marked 'keep' in data/candidate_scenes.csv, so scenes added with
-# the download scripts appear here without code changes.
-AVAILABLE_SCENES = keeper_scenes()
-NO_SCENE = "(none)"
 CLASS_ORDER = ("healthy", "stressed", "bare_soil")  # legend and summary order
 SWIR_START = BAND_NAMES.index("B11")  # the spectrum line breaks between B8A (865 nm) and B11 (1610 nm)
+RAW_BANDS = BAND_NAMES + ("SCL",)
 
 
 class SceneError(Exception):
     """A scene that can't be shown; the message is meant for the user."""
 
 
+def date_label(scene_name):
+    """S2_20261130 -> '30 Nov 2026'."""
+    try:
+        d = datetime.strptime(scene_name[3:], "%Y%m%d")
+    except ValueError:
+        return scene_name
+    return f"{d.day} {d:%b %Y}"
+
+
+def local_source():
+    """The full project data, if it is on this machine: every scene marked
+    'keep' in data/candidate_scenes.csv that has a preprocessed file."""
+    if not (os.path.exists(SCENES_CSV) and os.path.exists(MODEL_PATH)):
+        return None
+    scenes = keeper_scenes()
+    if not scenes:
+        return None
+    return {"scenes": scenes, "model": MODEL_PATH,
+            "paths": {s: os.path.join(PREPROCESSED_DIR, f"{s}.tif") for s in scenes}}
+
+
 @st.cache_resource(show_spinner=False)
-def load_model(path=MODEL_PATH):
+def demo_source():
+    """The demo data pack, downloaded and unpacked on first use."""
+    manifest = ensure_demo_data()
+    scenes = [s["name"] for s in manifest["scenes"]]
+    return {"scenes": scenes, "model": os.path.join(DEMO_DIR, manifest["model"]),
+            "paths": {s: os.path.join(DEMO_DIR, "scenes", f"{s}.tif") for s in scenes}}
+
+
+@st.cache_resource(show_spinner=False)
+def load_model(path):
     return joblib.load(path)
 
 
@@ -56,25 +88,37 @@ def overlay_data_url(classes):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def prepare_scene(src):
-    """Read a preprocessed scene (10 named bands, reflectance 0-1) from an open
-    rasterio dataset, classify it, and return everything the page needs."""
-    descriptions = src.descriptions or ()
+def read_reflectance(src):
+    """(10, H, W) float32 surface reflectance (0-1) from an open GeoTIFF.
+
+    Accepts a preprocessed scene (10 named bands, 0-1) or a raw export from
+    batch_export.py (B2..B12 + SCL, 0-10000), which gets the same cloud mask
+    and scaling as preprocess_pipeline.py.
+    """
+    descriptions = tuple(src.descriptions or ())
+    if descriptions == RAW_BANDS:
+        return mask_and_scale(src.read())[0]
     missing = [b for b in BAND_NAMES if b not in descriptions]
     if missing:
         raise SceneError(f"The file is missing band names {', '.join(missing)}. "
-                         "Was it run through preprocess_pipeline.py?")
+                         "Was it made with the Lumora scripts?")
+    stack = src.read([descriptions.index(b) + 1 for b in BAND_NAMES], out_dtype="float32")
+    if not np.isnan(stack).all() and np.nanmedian(stack) > 2:
+        raise SceneError("The values look like raw Sentinel-2 numbers (0-10000), not reflectance (0-1), "
+                         "and there is no SCL band to mask clouds with. "
+                         "Run the scene through preprocess_pipeline.py first.")
+    return stack
+
+
+def prepare_scene(src, model_path):
+    """Read and classify a scene; return everything the page needs."""
     if src.crs is None:
         raise SceneError("The file has no coordinate reference system, so it can't be placed on the map.")
-
-    stack = src.read([descriptions.index(b) + 1 for b in BAND_NAMES], out_dtype="float32")
+    stack = read_reflectance(src)
     if np.isnan(stack).all():
         raise SceneError("The file has no valid pixels.")
-    if np.nanmedian(stack) > 2:
-        raise SceneError("The values look like raw Sentinel-2 numbers (0-10000), not reflectance (0-1). "
-                         "Run the scene through preprocess_pipeline.py first.")
 
-    classes = classify(load_model(), stack)
+    classes = classify(load_model(model_path), stack)
     counts = np.bincount(classes.ravel(), minlength=256)
     return {
         "classes": classes,
@@ -89,22 +133,27 @@ def prepare_scene(src):
 
 
 @st.cache_data(max_entries=8, show_spinner=False)  # each cached scene holds ~16 MB
-def load_keeper_scene(scene_name):
-    path = os.path.join(PREPROCESSED_DIR, f"{scene_name}.tif")
+def load_scene_file(path, model_path):
     try:
         with rasterio.open(path) as src:
-            return prepare_scene(src)
+            return prepare_scene(src, model_path)
     except RasterioIOError:
         raise SceneError(f"Scene data not found at {path}.")
 
 
 @st.cache_data(max_entries=3, show_spinner=False)
-def load_uploaded_scene(file_bytes):
+def load_uploaded_scene(file_bytes, model_path):
     try:
         with rasterio.MemoryFile(file_bytes) as mem, mem.open() as src:
-            return prepare_scene(src)
+            return prepare_scene(src, model_path)
     except RasterioIOError:
         raise SceneError("The file could not be read as a GeoTIFF.")
+
+
+@st.cache_data(max_entries=2, show_spinner=False)
+def file_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
 
 
 def pixel_at(scene, lat, lon):
@@ -157,47 +206,64 @@ def spectrum_figure(values, color):
 
 
 st.title("Lumora — Crop Stress Detection Dashboard")
-st.caption("Sentinel-2 based crop-stress classification, Zanzibar AOI")
-st.divider()
+st.caption("Sentinel-2 crop-stress classification for a study area in Zanzibar, Tanzania. "
+           "Pick a date, then click anywhere on the map to see the predicted class and "
+           "spectrum at that spot.")
 
-uploaded_file = st.file_uploader(
-    "Run prediction on a new preprocessed scene (.tif with B2-B12 + description tags)",
-    type=["tif", "tiff"],
-)
+try:
+    source = local_source()
+    if source is None:
+        first_run = not os.path.exists(os.path.join(DEMO_DIR, "manifest.json"))
+        with st.spinner(f"Downloading the demo data ({DEMO_SIZE_MB} MB, first run only)..."
+                        if first_run else "Loading the demo data..."):
+            source = demo_source()
+except DemoDataError as e:
+    st.error(f"{e} The dashboard needs this data to run; try reloading the page in a minute.")
+    st.stop()
+
+scenes = source["scenes"]
+picker_slot = st.container()  # the date picker sits above the upload section,
+upload_box = st.expander("Try your own scene")  # but is drawn after the upload is read
+
+with upload_box:
+    uploaded_file = st.file_uploader(
+        "Upload a Sentinel-2 GeoTIFF with bands B2–B12 named: a preprocessed scene "
+        "(reflectance 0–1) or a raw export with the SCL band",
+        type=["tif", "tiff"],
+    )
+    sample = scenes[-1]
+    st.download_button(f"Download a sample scene to try ({date_label(sample)})",
+                       data=file_bytes(source["paths"][sample]),
+                       file_name=f"{sample}.tif", mime="image/tiff")
 
 scene, scene_label = None, None
 if uploaded_file is not None:
     try:
         with st.spinner("Classifying uploaded scene..."):
-            scene = load_uploaded_scene(uploaded_file.getvalue())
+            scene = load_uploaded_scene(uploaded_file.getvalue(), source["model"])
         scene_label = f"{uploaded_file.name} (uploaded)"
-        st.success(f"Classified {uploaded_file.name} — showing results below.")
+        upload_box.success(f"Classified {uploaded_file.name} — showing results below.")
     except SceneError as e:
-        st.error(f"{e} Showing a keeper scene instead.")
+        upload_box.error(f"{e} Showing the selected date instead.")
 
-st.divider()
-st.subheader("Or select a keeper scene")
-selected_scene = st.selectbox(
-    "Choose a date to classify",
-    options=[NO_SCENE] + AVAILABLE_SCENES,
-    index=0,
-    disabled=scene is not None,
-    help="Remove the uploaded file to choose a keeper scene." if scene is not None else None,
-)
+with picker_slot:
+    selected_scene = st.selectbox(
+        "Image date",
+        options=scenes,
+        index=scenes.index(DEFAULT_SCENE) if DEFAULT_SCENE in scenes else len(scenes) - 1,
+        format_func=date_label,
+        disabled=scene is not None,
+        help="Remove the uploaded file to choose a date." if scene is not None else None,
+    )
 
 if scene is None:
-    scene_name = DEFAULT_SCENE if selected_scene == NO_SCENE else selected_scene
     try:
-        with st.spinner(f"Classifying {scene_name}..."):
-            scene = load_keeper_scene(scene_name)
+        with st.spinner(f"Classifying {date_label(selected_scene)}..."):
+            scene = load_scene_file(source["paths"][selected_scene], source["model"])
     except SceneError as e:
         st.error(str(e))
         st.stop()
-    if selected_scene == NO_SCENE:
-        scene_label = f"{scene_name} (default)"
-    else:
-        scene_label = f"{scene_name} (from keeper scenes)"
-        st.success(f"Showing {scene_name}")
+    scene_label = f"{date_label(selected_scene)} ({selected_scene})"
 
 st.divider()
 west, south, east, north = scene["bounds"]
@@ -260,3 +326,10 @@ if clicked:
                    "865 nm and 1610 nm because no bands are used in that range.")
 else:
     st.info("Click a point on the map above to see its spectral signature.")
+
+years = sorted({name[3:7] for name in scenes})
+year_text = years[0] if len(years) == 1 else f"{years[0]}–{years[-1]}"
+st.divider()
+st.caption(f"Contains modified Copernicus Sentinel data ({year_text}), "
+           "processed with Google Earth Engine. Basemaps © CARTO, OpenStreetMap contributors and Esri. "
+           "Source code: [github.com/edwinjosf/Lumora](https://github.com/edwinjosf/Lumora)")

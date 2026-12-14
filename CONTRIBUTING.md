@@ -68,6 +68,25 @@ changed and the model is retrained.
 `batch_export.py` downloads each scene on the fixed 10 m grid used by every
 existing scene (UTM 37S, 603 x 599 pixels), so no Drive step is needed.
 
+### The dashboard's demo data
+When the full data isn't on the machine running `app.py` (for example on
+Streamlit Community Cloud), the dashboard downloads a demo pack (the model
+plus every keeper scene) from the GitHub release named in `demo_data.py` and
+checks it against `DEMO_SHA256`. After adding scenes or retraining:
+
+```bash
+python scripts/build_demo_data.py --version v2   # writes dist/lumora-demo-data-v2.zip
+```
+
+Attach that zip to a new GitHub release tagged `demo-data-v2`, then update
+`DEMO_URL`, `DEMO_SHA256` and `DEMO_SIZE_MB` in `demo_data.py` to match. The
+build is deterministic: the same inputs give the same checksum.
+
+### Deploying the dashboard
+On Streamlit Community Cloud: repository `edwinjosf/Lumora`, branch `main`,
+main file `app.py`, Python 3.12. It installs `requirements.txt`, which pins
+scikit-learn to the version the model was saved with.
+
 #### Old route: Drive export
 `python scripts/batch_export.py --drive` still starts Google Drive export tasks
 (to a `Lumora` folder). To sync those down to `data/raw/` with `rclone`:
