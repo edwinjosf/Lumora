@@ -51,9 +51,22 @@ person's project ID stays local, never committed).
 2. Open `config.py` and set `GEE_PROJECT_ID` to your own GEE project ID
 3. Never commit `config.py`
 
-### Syncing exported scenes from Drive
-GEE exports (`batch_export.py`) land in a `Lumora` folder in Google Drive, not
-locally. We use `rclone` to sync them down to `data/raw/`.
+### Getting new scenes
+The scripts run in this order:
+
+```bash
+python scripts/list_candidate_scenes.py --new-only --max-cloud 10 --add   # list dates, add them as 'pending'
+python scripts/batch_export.py       # download pending scenes straight into data/raw/
+python scripts/batch_preprocess.py   # cloud-mask, scale, compute indices; discard scenes >20% masked
+python scripts/classify_scene.py --all   # optional: write classified maps for every keeper scene
+```
+
+`batch_export.py` downloads each scene on the fixed 10 m grid used by every
+existing scene (UTM 37S, 603 x 599 pixels), so no Drive step is needed.
+
+#### Old route: Drive export
+`python scripts/batch_export.py --drive` still starts Google Drive export tasks
+(to a `Lumora` folder). To sync those down to `data/raw/` with `rclone`:
 
 **One-time setup:**
 ```bash
