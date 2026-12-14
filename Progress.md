@@ -167,3 +167,32 @@ instead of waiting on field access.
   remains a lower-priority open item
 - **Roadmap Weeks 9-10 functionally complete** (dashboard, publication
   map, NDVI animation, screenshot documentation).
+## 2026-12-14: Dashboard fixes and pipeline clean-up
+
+- **Bug found and fixed: the dashboard counted cloud pixels as Stressed.**
+  Cloud and shadow pixels are stored as missing values (NaN); the dashboard
+  only treated all-zero pixels as no data, and the Random Forest returns a
+  class even for missing values. On the 5 keeper scenes with cloud this
+  raised the Stressed share, e.g. S2_20251205 showed 40.1% Stressed instead
+  of 25.2%, S2_20250109 27.5% instead of 13.6%. The default scene
+  (S2_20251212) has no cloud, so its numbers are unchanged. Training,
+  evaluation and the saved classified map were not affected:
+  `classify_scene.py` already masked these pixels.
+- Dashboard: an upload that can't be used now shows a message and falls back
+  to a keeper scene (it used to crash); the spectrum is read from the scene
+  on screen, including uploads; map legend added; the spectrum panel shows
+  the clicked pixel's predicted class and NDVI, and its line no longer joins
+  865 nm to
+  1610 nm, where no bands are used.
+- New `lumora_core.py` holds the band order, index formulas, class codes and
+  colours, and the classifier, so the scripts and the dashboard can't drift
+  apart.
+- Data download: `batch_export.py` now downloads scenes straight into
+  `data/raw/` on the same 10 m grid (checked pixel-identical against the
+  existing Drive exports); `--drive` keeps the old route.
+  `list_candidate_scenes.py` lists scenes in one request instead of three
+  per scene, and replaces `list_more_candidates.py` and `list_by_month.py`.
+- `build_proxy_labels.py` now also writes `proxy_labels_final.csv` (the
+  water / negative-NDVI bare-soil drop from Week 5 was a manual step).
+- Checked: re-running preprocessing, labelling, dataset building and
+  classification reproduces every existing output file exactly.

@@ -1,155 +1,158 @@
 """
-Lumora Dashboard - Stage 3: classified map + summary stats + spectral signature
+Lumora Dashboard - classified map + summary stats + spectral signature
 + file upload + date selector for keeper scenes
 Run with: streamlit run app.py
 """
-import os
-import streamlit as st
-import rasterio
-import rasterio.warp
-from rasterio.warp import transform_bounds
-import numpy as np
-import folium
-from streamlit_folium import st_folium
-from PIL import Image
-import io
 import base64
-import plotly.graph_objects as go
+import io
+import os
+
+import folium
 import joblib
+import numpy as np
+import plotly.graph_objects as go
+import rasterio
+import streamlit as st
+from PIL import Image
+from rasterio.errors import RasterioIOError
+from rasterio.transform import rowcol
+from rasterio.warp import transform as transform_coords
+from rasterio.warp import transform_bounds
+from streamlit_folium import st_folium
+
+from lumora_core import (BAND_NAMES, BAND_WAVELENGTHS_NM, CLASS_COLORS_HEX,
+                         CLASS_COLORS_RGBA, CLASS_LABELS, INT_TO_CLASS,
+                         NODATA_CLASS, classify, ndvi)
 
 st.set_page_config(page_title="Lumora - Crop Stress Dashboard", layout="wide")
 
-CLASSIFIED_SCENE_PATH = "data/processed/classified/S2_20251212_classified.tif"
-PREPROCESSED_SCENE_PATH = "data/processed/preprocessed/S2_20251212.tif"
 PREPROCESSED_DIR = "data/processed/preprocessed"
 MODEL_PATH = "models/rf_baseline.pkl"
-AVAILABLE_SCENES = ["S2_20250109", "S2_20250315", "S2_20250524", "S2_20251120", "S2_20251205", "S2_20251212", "S2_20260404"]
-
-# Must match the leakage-safe feature order used in train_baseline_rf.py:
-# 10 raw bands + EVI. EVI is band-derived, computed here at classification time.
-FEATURE_BANDS = ['B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B8A', 'B11', 'B12']
-
-# Class colormap - must match classify_scene.py's embedded colormap
-# 0 = bare_soil (brown), 1 = healthy (green), 2 = stressed (orange), 255 = nodata
-CLASS_COLORS = {
-    0: (139, 90, 43, 255),    # bare_soil - brown
-    1: (34, 139, 34, 255),    # healthy - green
-    2: (255, 140, 0, 255),    # stressed - orange
-}
-CLASS_NAMES = {0: "Bare Soil", 1: "Healthy", 2: "Stressed"}
-
-BAND_NAMES = ['B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B8A', 'B11', 'B12']
-# Approximate Sentinel-2 central wavelengths (nm) for each band, for x-axis labeling
-BAND_WAVELENGTHS = [492, 560, 665, 704, 740, 783, 833, 865, 1610, 2190]
+DEFAULT_SCENE = "S2_20251212"
+AVAILABLE_SCENES = ["S2_20250109", "S2_20250315", "S2_20250524", "S2_20251120",
+                    "S2_20251205", "S2_20251212", "S2_20260404"]
+NO_SCENE = "(none)"
+CLASS_ORDER = ("healthy", "stressed", "bare_soil")  # legend and summary order
+SWIR_START = BAND_NAMES.index("B11")  # the spectrum line breaks between B8A (865 nm) and B11 (1610 nm)
 
 
-@st.cache_data
-def load_classified_scene(path):
-    with rasterio.open(path) as src:
-        arr = src.read(1)  # single band, class labels
-        src_crs = src.crs
-        src_bounds = src.bounds
-        nodata = src.nodata if src.nodata is not None else 255
-
-    # Reproject just the bounding box to WGS84 for map placement
-    wgs84_bounds = transform_bounds(src_crs, "EPSG:4326", *src_bounds)
-    # transform_bounds returns (left, bottom, right, top) = (west, south, east, north)
-
-    return arr, wgs84_bounds, nodata
+class SceneError(Exception):
+    """A scene that can't be shown; the message is meant for the user."""
 
 
-def array_to_rgba_image(arr, nodata):
-    h, w = arr.shape
-    rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    for class_val, color in CLASS_COLORS.items():
-        mask = arr == class_val
-        rgba[mask] = color
-    # nodata / cloud-masked pixels -> fully transparent
-    rgba[arr == nodata] = (0, 0, 0, 0)
-    return Image.fromarray(rgba, mode="RGBA")
-
-
-def image_to_data_url(img):
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode()
-    return f"data:image/png;base64,{b64}"
-
-
-def sample_pixel_spectrum(lat, lon, scene_path):
-    """Read raw band values at a clicked lat/lon by transforming into the
-    scene's native CRS and indexing the raster directly."""
-    with rasterio.open(scene_path) as src:
-        # Transform click coordinates (EPSG:4326) into the scene's CRS (EPSG:32737)
-        xs, ys = rasterio.warp.transform("EPSG:4326", src.crs, [lon], [lat])
-        row, col = src.index(xs[0], ys[0])
-
-        if row < 0 or row >= src.height or col < 0 or col >= src.width:
-            return None  # clicked outside the scene extent
-
-        values = src.read(window=((row, row + 1), (col, col + 1))).flatten()
-        if np.all(values == 0):
-            return None  # likely a cloud-masked / nodata pixel
-        return values
-
-
-def compute_evi(bands_dict):
-    """EVI = 2.5 * (NIR - Red) / (NIR + 6*Red - 7.5*Blue + 1), clipped to [-1, 2.5]
-    — must match preprocess_pipeline.py exactly."""
-    nir, red, blue = bands_dict['B8'], bands_dict['B4'], bands_dict['B2']
-    denom = nir + 6 * red - 7.5 * blue + 1
-    evi = np.where(denom != 0, 2.5 * (nir - red) / denom, 0)
-    return np.clip(evi, -1, 2.5)
-
-
-@st.cache_resource
-def load_model(path):
+@st.cache_resource(show_spinner=False)
+def load_model(path=MODEL_PATH):
     return joblib.load(path)
 
 
-def classify_uploaded_scene(file_bytes, model):
-    CLASS_TO_INT = {"bare_soil": 0, "healthy": 1, "stressed": 2}
-    with rasterio.MemoryFile(file_bytes) as memfile:
-        with memfile.open() as src:
-            descriptions = src.descriptions
-            if not all(b in descriptions for b in FEATURE_BANDS):
-                return None, None, None, "Uploaded file is missing expected band descriptions (B2,B3,...B12). Was it run through preprocess_pipeline.py?"
-
-            band_data = {}
-            for i, desc in enumerate(descriptions, start=1):
-                if desc in FEATURE_BANDS:
-                    band_data[desc] = src.read(i).astype(np.float32)
-
-            src_crs = src.crs
-            src_bounds = src.bounds
-            wgs84_bounds = transform_bounds(src_crs, "EPSG:4326", *src_bounds)
-
-    evi = compute_evi(band_data)
-    h, w = evi.shape
-
-    # Stack in the exact feature order the model was trained on
-    feature_stack = np.stack([band_data[b] for b in FEATURE_BANDS] + [evi], axis=-1)
-    flat = feature_stack.reshape(-1, len(FEATURE_BANDS) + 1)
-
-    # nodata pixels: all-zero across raw bands (matches preprocess_pipeline.py convention)
-    nodata_mask = np.all(flat[:, :len(FEATURE_BANDS)] == 0, axis=1)
-
-    preds = np.full(flat.shape[0], 255, dtype=np.uint8)  # 255 = nodata
-    if (~nodata_mask).any():
-        string_preds = model.predict(flat[~nodata_mask])
-        preds[~nodata_mask] = np.array([CLASS_TO_INT[p] for p in string_preds], dtype=np.uint8)
-    classified = preds.reshape(h, w)
-    return classified, wgs84_bounds, 255, None
+def overlay_data_url(classes):
+    """Class codes -> transparent-background PNG data URL for the map overlay."""
+    lut = np.zeros((256, 4), dtype=np.uint8)  # unlisted codes (incl. no data) stay transparent
+    for code, rgba in CLASS_COLORS_RGBA.items():
+        lut[code] = rgba
+    buf = io.BytesIO()
+    Image.fromarray(lut[classes], mode="RGBA").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def classify_local_scene(scene_name, model):
-    """Same as classify_uploaded_scene, but reads a local keeper scene file
-    instead of an uploaded one - lets the date selector reuse the exact same
-    classification logic as the upload path."""
+def prepare_scene(src):
+    """Read a preprocessed scene (10 named bands, reflectance 0-1) from an open
+    rasterio dataset, classify it, and return everything the page needs."""
+    descriptions = src.descriptions or ()
+    missing = [b for b in BAND_NAMES if b not in descriptions]
+    if missing:
+        raise SceneError(f"The file is missing band names {', '.join(missing)}. "
+                         "Was it run through preprocess_pipeline.py?")
+    if src.crs is None:
+        raise SceneError("The file has no coordinate reference system, so it can't be placed on the map.")
+
+    stack = src.read([descriptions.index(b) + 1 for b in BAND_NAMES], out_dtype="float32")
+    if np.isnan(stack).all():
+        raise SceneError("The file has no valid pixels.")
+    if np.nanmedian(stack) > 2:
+        raise SceneError("The values look like raw Sentinel-2 numbers (0-10000), not reflectance (0-1). "
+                         "Run the scene through preprocess_pipeline.py first.")
+
+    classes = classify(load_model(), stack)
+    counts = np.bincount(classes.ravel(), minlength=256)
+    return {
+        "classes": classes,
+        "bands": stack,
+        "crs": src.crs.to_string(),
+        "transform": src.transform,
+        "bounds": transform_bounds(src.crs, "EPSG:4326", *src.bounds),  # west, south, east, north
+        "overlay": overlay_data_url(classes),
+        "counts": {INT_TO_CLASS[code]: int(counts[code]) for code in INT_TO_CLASS},
+        "nodata": int(counts[NODATA_CLASS]),
+    }
+
+
+@st.cache_data(max_entries=len(AVAILABLE_SCENES), show_spinner=False)
+def load_keeper_scene(scene_name):
     path = os.path.join(PREPROCESSED_DIR, f"{scene_name}.tif")
-    with open(path, "rb") as f:
-        file_bytes = f.read()
-    return classify_uploaded_scene(file_bytes, model)
+    try:
+        with rasterio.open(path) as src:
+            return prepare_scene(src)
+    except RasterioIOError:
+        raise SceneError(f"Scene data not found at {path}.")
+
+
+@st.cache_data(max_entries=3, show_spinner=False)
+def load_uploaded_scene(file_bytes):
+    try:
+        with rasterio.MemoryFile(file_bytes) as mem, mem.open() as src:
+            return prepare_scene(src)
+    except RasterioIOError:
+        raise SceneError("The file could not be read as a GeoTIFF.")
+
+
+def pixel_at(scene, lat, lon):
+    """(row, col) of the scene pixel under a clicked lat/lon, or None if outside."""
+    xs, ys = transform_coords("EPSG:4326", scene["crs"], [lon], [lat])
+    row, col = rowcol(scene["transform"], xs[0], ys[0])
+    height, width = scene["classes"].shape
+    if 0 <= row < height and 0 <= col < width:
+        return int(row), int(col)
+    return None
+
+
+def legend_html():
+    swatch = "display:inline-block;width:14px;height:14px;border-radius:3px;margin-right:7px;vertical-align:-2px;"
+    rows = "".join(
+        f'<div><span style="{swatch}background:{CLASS_COLORS_HEX[c]}"></span>{CLASS_LABELS[c]}</div>'
+        for c in CLASS_ORDER)
+    rows += (f'<div><span style="{swatch}box-sizing:border-box;border:1.5px dashed #6b7280"></span>'
+             'No data (cloud or shadow)</div>')
+    return ('<div style="position:fixed;top:84px;left:10px;z-index:1000;'
+            'background:rgba(255,255,255,0.92);color:#1f2937;padding:8px 11px;border-radius:6px;'
+            'box-shadow:0 1px 4px rgba(0,0,0,0.3);font:13px/1.55 system-ui,-apple-system,sans-serif">'
+            f'<div style="font-weight:600;margin-bottom:2px">Predicted class</div>{rows}</div>')
+
+
+def spectrum_figure(values, color):
+    """Reflectance by wavelength, with no line across the 865-1610 nm range
+    where no bands are used."""
+    def split(seq):
+        return list(seq[:SWIR_START]) + [None] + list(seq[SWIR_START:])
+
+    fig = go.Figure(go.Scatter(
+        x=split(BAND_WAVELENGTHS_NM),
+        y=split([float(v) for v in values]),
+        text=split(BAND_NAMES),
+        mode="lines+markers",
+        connectgaps=False,
+        line=dict(color=color, width=2),
+        marker=dict(color=color, size=8),
+        hovertemplate="%{text} (%{x} nm): %{y:.4f}<extra></extra>",
+    ))
+    fig.update_layout(
+        xaxis_title="Wavelength (nm)",
+        yaxis_title="Surface reflectance (0–1)",
+        yaxis_rangemode="tozero",
+        height=350,
+        margin=dict(t=20),
+    )
+    return fig
 
 
 st.title("Lumora — Crop Stress Detection Dashboard")
@@ -161,111 +164,98 @@ uploaded_file = st.file_uploader(
     type=["tif", "tiff"],
 )
 
-scene_label = "S2_20251212 (default)"
-active_scene_path = PREPROCESSED_SCENE_PATH  # tracks which scene's spectral data to sample
-
+scene, scene_label = None, None
 if uploaded_file is not None:
-    model = load_model(MODEL_PATH)
-    with st.spinner("Classifying uploaded scene..."):
-        new_arr, new_bounds, new_nodata, error = classify_uploaded_scene(uploaded_file.getvalue(), model)
-    if error:
-        st.error(error)
-    else:
-        arr, wgs84_bounds, nodata = new_arr, new_bounds, new_nodata
+    try:
+        with st.spinner("Classifying uploaded scene..."):
+            scene = load_uploaded_scene(uploaded_file.getvalue())
         scene_label = f"{uploaded_file.name} (uploaded)"
         st.success(f"Classified {uploaded_file.name} — showing results below.")
+    except SceneError as e:
+        st.error(f"{e} Showing a keeper scene instead.")
 
 st.divider()
 st.subheader("Or select a keeper scene")
 selected_scene = st.selectbox(
     "Choose a date to classify",
-    options=["(none)"] + AVAILABLE_SCENES,
+    options=[NO_SCENE] + AVAILABLE_SCENES,
     index=0,
+    disabled=scene is not None,
+    help="Remove the uploaded file to choose a keeper scene." if scene is not None else None,
 )
 
-if selected_scene != "(none)" and uploaded_file is None:
-    model = load_model(MODEL_PATH)
-    with st.spinner(f"Classifying {selected_scene}..."):
-        new_arr, new_bounds, new_nodata, error = classify_local_scene(selected_scene, model)
-    if error:
-        st.error(error)
+if scene is None:
+    scene_name = DEFAULT_SCENE if selected_scene == NO_SCENE else selected_scene
+    try:
+        with st.spinner(f"Classifying {scene_name}..."):
+            scene = load_keeper_scene(scene_name)
+    except SceneError as e:
+        st.error(str(e))
+        st.stop()
+    if selected_scene == NO_SCENE:
+        scene_label = f"{scene_name} (default)"
     else:
-        arr, wgs84_bounds, nodata = new_arr, new_bounds, new_nodata
-        scene_label = f"{selected_scene} (from keeper scenes)"
-        active_scene_path = os.path.join(PREPROCESSED_DIR, f"{selected_scene}.tif")
-        st.success(f"Showing {selected_scene}")
+        scene_label = f"{scene_name} (from keeper scenes)"
+        st.success(f"Showing {scene_name}")
 
 st.divider()
-if uploaded_file is None and selected_scene == "(none)":
-    arr, wgs84_bounds, nodata = load_classified_scene(CLASSIFIED_SCENE_PATH)
-west, south, east, north = wgs84_bounds
+west, south, east, north = scene["bounds"]
 
 col_map, col_stats = st.columns([2, 1])
 
 with col_map:
     st.subheader("Classified Map")
-    center_lat = (south + north) / 2
-    center_lon = (west + east) / 2
-    m = folium.Map(location=[center_lat, center_lon], zoom_start=14, tiles=None)
-
+    m = folium.Map(location=[(south + north) / 2, (west + east) / 2], zoom_start=14, tiles=None)
     folium.TileLayer("CartoDB positron", name="Street Map").add_to(m)
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Esri, Maxar, Earthstar Geographics",
         name="Satellite",
     ).add_to(m)
-
-    rgba_img = array_to_rgba_image(arr, nodata)
-    data_url = image_to_data_url(rgba_img)
-
     folium.raster_layers.ImageOverlay(
-        image=data_url,
+        image=scene["overlay"],
         bounds=[[south, west], [north, east]],
         opacity=0.75,
         name="Classified crop stress",
     ).add_to(m)
-
     folium.LayerControl().add_to(m)
-    map_data = st_folium(m, width=700, height=550)
+    m.get_root().html.add_child(folium.Element(legend_html()))
+
+    # Only clicks come back to Python, so panning and zooming don't rerun the page.
+    map_data = st_folium(m, key="map", height=550, use_container_width=True,
+                         returned_objects=["last_clicked"], pixelated=True)
 
 with col_stats:
     st.subheader("Summary Statistics")
-    valid = arr[arr != nodata]
-    total = valid.size
-    for class_val, name in CLASS_NAMES.items():
-        count = np.sum(valid == class_val)
-        pct = 100 * count / total if total > 0 else 0
-        st.metric(name, f"{pct:.2f}%")
+    total = sum(scene["counts"].values())
+    for cls in CLASS_ORDER:
+        pct = 100 * scene["counts"][cls] / total if total > 0 else 0
+        st.metric(CLASS_LABELS[cls], f"{pct:.2f}%")
 
     st.divider()
-    st.caption(f"Scene: {scene_label} · Total valid pixels: {total:,}")
+    nodata_pct = 100 * scene["nodata"] / (total + scene["nodata"])
+    st.caption(f"Scene: {scene_label} · Total valid pixels: {total:,} · "
+               f"Cloud or shadow (no data): {nodata_pct:.1f}% of the area")
 
 st.divider()
 st.subheader("Spectral Signature")
 
-if map_data and map_data.get("last_clicked"):
-    click_lat = map_data["last_clicked"]["lat"]
-    click_lon = map_data["last_clicked"]["lng"]
-
-    spectrum = sample_pixel_spectrum(click_lat, click_lon, active_scene_path)
-
-    if spectrum is not None:
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(
-            x=BAND_WAVELENGTHS,
-            y=spectrum,
-            mode="lines+markers",
-            text=BAND_NAMES,
-            hovertemplate="%{text}: %{y:.4f} (%{x} nm)<extra></extra>",
-        ))
-        fig.update_layout(
-            xaxis_title="Wavelength (nm)",
-            yaxis_title="Reflectance (normalized)",
-            height=350,
-        )
-        st.plotly_chart(fig, use_container_width=True)
-        st.caption(f"Clicked: {click_lat:.5f}, {click_lon:.5f}")
+clicked = (map_data or {}).get("last_clicked")
+if clicked:
+    click_lat, click_lon = clicked["lat"], clicked["lng"]
+    pixel = pixel_at(scene, click_lat, click_lon)
+    if pixel is None:
+        st.info("Clicked point is outside the scene — try another point.")
+    elif scene["classes"][pixel] == NODATA_CLASS:
+        st.info("Clicked pixel is cloud or shadow (no data) — try another point.")
     else:
-        st.info("Clicked pixel is outside the scene or cloud-masked — try another point.")
+        cls = INT_TO_CLASS[int(scene["classes"][pixel])]
+        values = scene["bands"][:, pixel[0], pixel[1]]
+        c1, c2, _ = st.columns([1, 1, 2])
+        c1.metric("Predicted class", CLASS_LABELS[cls])
+        c2.metric("NDVI", f"{float(ndvi(values)):.2f}")
+        st.plotly_chart(spectrum_figure(values, CLASS_COLORS_HEX[cls]))
+        st.caption(f"Clicked: {click_lat:.5f}, {click_lon:.5f}. The line breaks between "
+                   "865 nm and 1610 nm because no bands are used in that range.")
 else:
     st.info("Click a point on the map above to see its spectral signature.")
