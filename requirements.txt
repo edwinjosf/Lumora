@@ -1,5 +1,5 @@
 # Packages for the dashboard (app.py), e.g. on Streamlit Community Cloud.
-# The full data pipeline uses the conda environment in environment.yml.
+# The full data pipeline uses the conda environment in environment-pipeline.yml.
 streamlit>=1.50
 streamlit-folium>=0.27
 folium>=0.17

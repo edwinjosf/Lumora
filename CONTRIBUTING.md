@@ -25,7 +25,7 @@
 
 ### Update the environment
 ```bash
-conda env update -f environment.yml --prune
+conda env update -f environment-pipeline.yml --prune
 ```
 
 ### Export the lockfile after any change
@@ -35,7 +35,7 @@ conda env export --no-builds > environment.lock.yml
 
 ### Commit both files together
 ```bash
-git add environment.yml environment.lock.yml
+git add environment-pipeline.yml environment.lock.yml
 git commit -m "chore: update environment dependencies"
 ```
 
@@ -83,9 +83,15 @@ Attach that zip to a new GitHub release tagged `demo-data-v2`, then update
 build is deterministic: the same inputs give the same checksum.
 
 ### Deploying the dashboard
-On Streamlit Community Cloud: repository `edwinjosf/Lumora`, branch `main`,
-main file `app.py`, Python 3.12. It installs `requirements.txt`, which pins
-scikit-learn to the version the model was saved with.
+The live app, https://lumora-crop.streamlit.app, runs on Streamlit Community
+Cloud: repository `edwinjosf/Lumora`, branch `main`, main file `app.py`,
+Python 3.12. Pushing to `main` updates it. It installs `requirements.txt`,
+which pins scikit-learn to the version the model was saved with.
+
+Don't add an `environment.yml` at the top of the repository: Streamlit Cloud
+would use it instead of `requirements.txt` and try to build the whole pipeline
+environment, which stalls the deploy. That is why the conda file is called
+`environment-pipeline.yml`.
 
 #### Old route: Drive export
 `python scripts/batch_export.py --drive` still starts Google Drive export tasks

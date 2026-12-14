@@ -6,7 +6,12 @@ Zanzibar, Tanzania, into **healthy vegetation**, **stressed vegetation** and
 pipeline (scene search and download, cloud masking, spectral indices,
 labelling, Random Forest and CNN models) and an interactive dashboard.
 
-<!-- Live demo: add the Streamlit Community Cloud link here once the app is deployed. -->
+[![Open the dashboard in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://lumora-crop.streamlit.app)
+
+**Live demo: [lumora-crop.streamlit.app](https://lumora-crop.streamlit.app)**,
+no sign-in needed. If nobody has used it for a while the app goes to sleep:
+press the button on the page to wake it, then allow about a minute for the
+first load.
 
 ![Lumora dashboard: classified map with legend and the share of each class](docs/dashboard_screenshots/dashboard_demo.jpg)
 
@@ -57,7 +62,7 @@ The satellite data (`data/raw/`, `data/processed/`) and the trained models
 The pipeline needs the conda environment and a Google Earth Engine project:
 
 ```bash
-conda env create -f environment.yml
+conda env create -f environment-pipeline.yml
 conda activate hsi
 cp config.example.py config.py   # then set GEE_PROJECT_ID in config.py
 ```
